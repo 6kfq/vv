@@ -1,5 +1,5 @@
 -- ═══════════════════════════════════════════════════════════
--- OUTSPAMMER SUPREMO (v171) - SHOTGUN HITBOX
+-- OUTSPAMMER SUPREMO (v207) - FORCE ANIMATION ALIVE (TECLA 2)
 -- ═══════════════════════════════════════════════════════════
 local ReplicatedStorage   = game:GetService("ReplicatedStorage")
 local Players             = game:GetService("Players")
@@ -11,18 +11,16 @@ local Workspace           = workspace
 
 local LocalPlayer = Players.LocalPlayer
 
--- ═══ CONFIGURAÇÃO (DELTA TIME CONTROL) ═══
-local FIRE_RATE_HZ       = 100   -- Tiros por segundo (100 tiros * 4 ossos = 400 pacotes/s)
-local MAX_FIRE_PER_FRAME = 3     -- Teto por loop para não lagar
+local FIRE_RATE_HZ       = 100   
+local MAX_FIRE_PER_FRAME = 3     
 local IsSpamActive       = false
-local toggleKey          = Enum.KeyCode.One
+local toggleKey          = Enum.KeyCode.Two
 
 local Libraries = ReplicatedStorage:WaitForChild("Libraries")
 local Abilities = require(Libraries:WaitForChild("Abilities"))
 local Utility   = require(Libraries:WaitForChild("Utility"))
 local NetworkFolder = ReplicatedStorage:WaitForChild("Network")
 
--- ═══ 1. BYPASS DO SKILLCHECK ═══
 pcall(function()
     local oldSkillCheck = Utility.SkillCheck
     Utility.SkillCheck = function(self, isStarting, callback)
@@ -31,7 +29,6 @@ pcall(function()
     end
 end)
 
--- ═══ 2. RANGE EXPANDER ═══
 for _, hab in pairs(Abilities) do
     if type(hab) == "table" then
         if hab.Magnitude then hab.Magnitude = 9999 end
@@ -39,7 +36,6 @@ for _, hab in pairs(Abilities) do
     end
 end
 
--- ═══ 3. FRIENDS CACHE ═══
 local FriendCache = {}
 local function cacheFriend(p)
     if p == LocalPlayer then return end
@@ -52,7 +48,6 @@ end
 for _, p in ipairs(Players:GetPlayers()) do cacheFriend(p) end
 Players.PlayerAdded:Connect(cacheFriend)
 
--- ═══ 4. LEITURA DE HABILIDADE (SMART CACHE) ═══
 local cachedAbility = nil
 local lastValidAbility = nil 
 task.spawn(function()
@@ -77,7 +72,6 @@ task.spawn(function()
     end
 end)
 
--- ═══ 5. ALVOS (SHOTGUN HITBOX) ═══
 local Targets = {}
 local function refreshTargets()
     local g = Workspace:FindFirstChild("Game")
@@ -95,41 +89,29 @@ local function refreshTargets()
             local hum = model:FindFirstChildOfClass("Humanoid")
             local root = model:FindFirstChild("HumanoidRootPart")
             local head = model:FindFirstChild("Head")
-            local upperTorso = model:FindFirstChild("UpperTorso")
-            local lowerTorso = model:FindFirstChild("LowerTorso")
-            local torso = model:FindFirstChild("Torso")
             
             if hum and root and head then
                 local isFriend = (FriendCache[player.UserId] or FriendCache[player.Name]) or FriendCache[model.Name]
                 local isNPC = (model:GetAttribute("NPC") or model:FindFirstChild("NPC"))
                 
-                if not isNPC then
-                    local isRagdoll = (hum:GetState() == Enum.HumanoidStateType.Physics) or model:FindFirstChild("Ragdolled")
-                    
-                    -- COLETA TODOS OS OSSOS POSSÍVEIS PARA O SHOTGUN
+                if not isFriend and not isNPC then
                     local parts = {}
-                    if isRagdoll then
-                        -- No chão, mira no tronco e no root
-                        if upperTorso then table.insert(parts, upperTorso) end
-                        if lowerTorso then table.insert(parts, lowerTorso) end
-                        if torso then table.insert(parts, torso) end
-                        table.insert(parts, root)
-                    else
-                        -- Em pé, mira na cabeça, tronco e root
-                        table.insert(parts, head)
-                        if upperTorso then table.insert(parts, upperTorso) end
-                        if torso then table.insert(parts, torso) end
-                        table.insert(parts, root)
-                    end
+                    local upperTorso = model:FindFirstChild("UpperTorso")
+                    local torso = model:FindFirstChild("Torso")
+                    table.insert(parts, head)
+                    if upperTorso then table.insert(parts, upperTorso) end
+                    if torso then table.insert(parts, torso) end
+                    table.insert(parts, root)
                     
                     local entry = Targets[model]
                     if entry then
                         entry.parts = parts
-                        entry.isRagdoll = isRagdoll
-                        entry.eligible = hum.Health > 0 and not isFriend
+                        entry.eligible = hum.Health > 0
                         entry.rootPos = root.Position
+                        entry.headPos = head.Position
+                        entry.humanoid = hum
                     else
-                        Targets[model] = { parts = parts, isRagdoll = isRagdoll, eligible = hum.Health > 0 and not isFriend, rootPos = root.Position }
+                        Targets[model] = { parts = parts, eligible = hum.Health > 0, rootPos = root.Position, headPos = head.Position, humanoid = hum }
                     end
                 end
             end
@@ -159,14 +141,23 @@ local function pickTarget()
     return closest
 end
 
--- ═══ 6. O DISPARO (SHOTGUN) ═══
 local AbilityTrigger = NetworkFolder:WaitForChild("AbilityTrigger")
 local DirectFire = AbilityTrigger.FireServer
 
--- ═══ 7. MOTOR DE DELTA TIME (CONTROLE DO PING) ═══
 local accumHeartbeat = 0
 local accumStepped = 0
 local accumPresim = 0
+
+local function forceAnimationAlive(model, entry)
+    if model:FindFirstChild("Ragdolled") then model.Ragdolled:Destroy() end
+    local cv = model:FindFirstChild("CharacterValues")
+    if cv and cv:FindFirstChild("Ragdolled") then cv.Ragdolled:Destroy() end
+    
+    local hum = entry.humanoid
+    if hum and hum:GetState() == Enum.HumanoidStateType.Physics then
+        hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+    end
+end
 
 local function processAccum(dt, accum)
     if not IsSpamActive then return 0 end
@@ -183,46 +174,41 @@ local function processAccum(dt, accum)
     local habData = Abilities[currentAbility]
     if not habData then return 0 end
 
-    -- Cálculo de Estado
     local myHum = char:FindFirstChildOfClass("Humanoid")
     local isMeRagdoll = (myHum and myHum:GetState() == Enum.HumanoidStateType.Physics) or char:FindFirstChild("Ragdolled")
-    local isTargetRagdoll = entry.isRagdoll
-    
-    -- Acumulador com Delta Time (Mantém a taxa de 100 tiros/s)
+
     accum = accum + dt * (FIRE_RATE_HZ / 3)
     if accum > MAX_FIRE_PER_FRAME then accum = MAX_FIRE_PER_FRAME end
     
     local fires = math.floor(accum)
     if fires > 0 then
         for _ = 1, fires do 
-            if habData.Type == "Hit" then
-                -- A MÁGICA DO SHOTGUN: Manda um pacote para cada osso
-                for _, part in ipairs(entry.parts) do
-                    local predictedPos = part.Position + (part.AssemblyLinearVelocity * (isTargetRagdoll and 0.02 or 0.15))
-                    DirectFire(AbilityTrigger, currentAbility, CFrame.new(predictedPos))
-                end
-            elseif habData.Type == "Click" or habData.Type == "Target" or habData.Type == "DualHold" then
+            local cv = char:FindFirstChild("CharacterValues")
+            if cv and cv:FindFirstChild("Acting") then
+                cv.Acting:Destroy()
+            end
+
+            if habData.Type == "Click" or habData.Type == "Target" or habData.Type == "DualHold" then
+                forceAnimationAlive(lockedTarget, entry)
                 DirectFire(AbilityTrigger, currentAbility, lockedTarget)
+            elseif habData.Type == "Hit" then
+                for _, part in ipairs(entry.parts) do
+                    DirectFire(AbilityTrigger, currentAbility, CFrame.new(part.Position))
+                end
+            elseif habData.Type == "Area" or habData.Type == "Hold" then
+                DirectFire(AbilityTrigger, currentAbility)
             end
         end
 
-        -- VIM para o Ragdoll (Roda 60Hz pra não travar a rede)
-        if isMeRagdoll or isTargetRagdoll then
-            if fires % 2 == 0 then -- Controla o VIM para rodar mais devagar
-                local originalCam = cam.CFrame
-                local camPos = char.HumanoidRootPart.Position
-                if isMeRagdoll then camPos = camPos + Vector3.new(0, 3, 0) end
-                
-                local part = entry.parts[1]
-                local predictedPos = part.Position + (part.AssemblyLinearVelocity * (isTargetRagdoll and 0.02 or 0.15))
-                
-                cam.CFrame = CFrame.new(camPos, predictedPos)
-                
-                VirtualInputManager:SendMouseButtonEvent(cam.ViewportSize.X/2, cam.ViewportSize.Y/2, 0, true, game, 1)
-                VirtualInputManager:SendMouseButtonEvent(cam.ViewportSize.X/2, cam.ViewportSize.Y/2, 0, false, game, 1)
-                
-                cam.CFrame = originalCam
-            end
+        if isMeRagdoll then
+            local originalCam = cam.CFrame
+            local camPos = char.HumanoidRootPart.Position + Vector3.new(0, 3, 0)
+            cam.CFrame = CFrame.new(camPos, entry.headPos)
+
+            VirtualInputManager:SendMouseButtonEvent(cam.ViewportSize.X/2, cam.ViewportSize.Y/2, 0, true, game, 1)
+            VirtualInputManager:SendMouseButtonEvent(cam.ViewportSize.X/2, cam.ViewportSize.Y/2, 0, false, game, 1)
+
+            cam.CFrame = originalCam
         end
         
         accum = accum - fires
@@ -241,7 +227,6 @@ RunService.Heartbeat:Connect(function()
     end
 end)
 
--- ═══ 8. TOGGLE ═══
 UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.KeyCode == toggleKey then
@@ -252,8 +237,8 @@ UserInputService.InputBegan:Connect(function(input, gp)
         end
         pcall(function()
             StarterGui:SetCore("SendNotification", {
-                Title = "OUTSPAMMER v171",
-                Text = IsSpamActive and "SHOTGUN HITBOX ON" or "OFF",
+                Title = "OUTSPAMMER v207",
+                Text = IsSpamActive and "FORCE ANIMATION ALIVE ON" or "OFF",
                 Duration = 1
             })
         end)
